@@ -1,6 +1,6 @@
 import { homedir } from "os";
 import { join } from "path";
-import { existsSync, readFileSync, writeFileSync, mkdirSync } from "fs";
+import { existsSync, readFileSync, writeFileSync, mkdirSync, chmodSync } from "fs";
 
 export interface ProxmuxConfig {
   host: string;
@@ -40,10 +40,26 @@ function loadFromEnv(): ProxmuxConfig | null {
   return null;
 }
 
+function hardenConfigPermissions(): void {
+  // Best effort: vfat/CIFS mounts and files owned by another user may refuse chmod,
+  // and that must never break a load or save that worked before.
+  try {
+    chmodSync(CONFIG_DIR, 0o700);
+  } catch {}
+  try {
+    if (existsSync(CONFIG_FILE)) {
+      chmodSync(CONFIG_FILE, 0o600);
+    }
+  } catch {}
+}
+
 function loadFromFile(): ProxmuxConfig | null {
   if (!existsSync(CONFIG_FILE)) {
     return null;
   }
+
+  // Repair installs created by older versions even when the user never saves again.
+  hardenConfigPermissions();
 
   try {
     const content = readFileSync(CONFIG_FILE, "utf-8");
@@ -60,11 +76,12 @@ function loadFromFile(): ProxmuxConfig | null {
 }
 
 export function saveConfig(config: ProxmuxConfig): void {
-  if (!existsSync(CONFIG_DIR)) {
-    mkdirSync(CONFIG_DIR, { recursive: true });
-  }
-
-  writeFileSync(CONFIG_FILE, JSON.stringify(config, null, 2));
+  // The config holds API token secrets: keep the file and its directory private.
+  mkdirSync(CONFIG_DIR, { recursive: true, mode: 0o700 });
+  // Tighten before writing: writeFileSync keeps the old mode of an existing file,
+  // so a vulnerable 644 config would briefly hold the new secret.
+  hardenConfigPermissions();
+  writeFileSync(CONFIG_FILE, JSON.stringify(config, null, 2), { mode: 0o600 });
 }
 
 export function isConfigured(): boolean {
